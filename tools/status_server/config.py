@@ -62,6 +62,7 @@ class ServerConfig:
     state: Path
     dispatch: bool
     verify: bool
+    retry_interval: int = 300
 
     @classmethod
     def load(cls, path: Path) -> "ServerConfig":
@@ -117,6 +118,9 @@ class ServerConfig:
             state=_resolve_path(_string(raw, "state"), base_dir),
             dispatch=_boolean(raw, "dispatch"),
             verify=_boolean(raw, "verify"),
+            retry_interval=_optional_integer(
+                polling, "retry_interval", default=300, minimum=30, maximum=86400
+            ),
         )
 
 
@@ -236,6 +240,14 @@ def _integer(
     if not minimum <= value <= maximum:
         raise ConfigError(f"{key} 必须位于 {minimum} 到 {maximum} 之间")
     return value
+
+
+def _optional_integer(
+    parent: dict[str, Any], key: str, *, default: int, minimum: int, maximum: int
+) -> int:
+    if key not in parent:
+        return default
+    return _integer(parent, key, minimum=minimum, maximum=maximum)
 
 
 def _repository(parent: dict[str, Any], key: str) -> str:

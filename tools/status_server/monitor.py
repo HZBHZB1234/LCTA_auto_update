@@ -18,6 +18,7 @@ def monitor_loop(
     checker: Checker,
     schedule: ScheduleConfig,
     manual_event: threading.Event,
+    retry_interval: int = 300,
 ) -> None:
     next_check: datetime.datetime | None = None
     while True:
@@ -29,7 +30,17 @@ def monitor_loop(
         now = beijing_now()
         if next_check is None or now >= next_check:
             checker.run()
-            if schedule.enabled:
+            pending = checker.pending_verification
+            if pending:
+                # 新 token 的本地化资产还没上传: 窗口内/外都按短周期重试,
+                # 直到 CDN 就绪后正常发布并派发。
+                next_check = beijing_now() + timedelta(seconds=retry_interval)
+                _logger.info(
+                    "token %s 尚未通过资产校验, %d 秒后重试",
+                    pending,
+                    retry_interval,
+                )
+            elif schedule.enabled:
                 next_check = next_check_at(beijing_now(), schedule)
             else:
                 next_check = beijing_now() + timedelta(seconds=schedule.interval)

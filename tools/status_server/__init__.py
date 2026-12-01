@@ -36,7 +36,12 @@ from .schedule import (
     next_check_at,
     weekday_name,
 )
-from .tokens import extract_tokens, verify_token
+from .tokens import (
+    PATCH_LANGUAGES,
+    extract_tokens,
+    verify_patch_assets,
+    verify_token,
+)
 from .steamcmd import build_steamcmd_args, run_steamcmd
 from .github import dispatch_update
 from .state import StateStore
@@ -64,6 +69,8 @@ __all__ = [
     "next_check_at",
     "weekday_name",
     "extract_tokens",
+    "PATCH_LANGUAGES",
+    "verify_patch_assets",
     "verify_token",
     "build_steamcmd_args",
     "run_steamcmd",

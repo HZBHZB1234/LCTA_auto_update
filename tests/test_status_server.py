@@ -202,6 +202,16 @@ class TestConfig:
         path = write_config(tmp_path, minimal_config(token="tok"))
         server.ensure_config_ready(server.ServerConfig.load(path))
 
+    def test_retry_interval_default_and_override(self, tmp_path: Path) -> None:
+        path = write_config(tmp_path, minimal_config())
+        assert server.ServerConfig.load(path).retry_interval == 300
+        text = minimal_config().replace(
+            "polling:\n  stability: 30",
+            "polling:\n  stability: 30\n  retry_interval: 120",
+        )
+        path = write_config(tmp_path, text)
+        assert server.ServerConfig.load(path).retry_interval == 120
+
 
 class TestFindConfig:
     def test_env_var_takes_priority(
@@ -987,6 +997,151 @@ class TestChecker:
         holder = server.StatusHolder()
         state = server.StateStore(config.state)
         asset = server.resolve_asset(config, tmp_path)
+        server.Checker(config, holder, state, asset, tmp_path).run()
+        assert holder.get()["latest_token"]["token"] == "l20260806_new"
+
+
+class TestVerifyPatchAssets:
+    def test_checks_every_language_with_head(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        urls: list[str] = []
+
+        class Response:
+            status = 200
+            headers = {"Content-Length": "1024"}
+
+            def __enter__(self) -> "Response":
+                return self
+
+            def __exit__(self, *exc: object) -> bool:
+                return False
+
+        def fake_urlopen(req, timeout: int = 0) -> Response:
+            urls.append(req.full_url)
+            assert req.get_method() == "HEAD"
+            return Response()
+
+        monkeypatch.setattr(server.tokens.urllib_request, "urlopen", fake_urlopen)
+        assert server.verify_patch_assets("l20260806_abc") is None
+        assert len(urls) == 3
+        for lang in ("jp", "kr", "en"):
+            assert any(url.endswith(f"localize_{lang}.zip") for url in urls)
+
+    def test_missing_zip_reports_error(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        def fake_urlopen(req, timeout: int = 0):
+            raise OSError("HTTP Error 404: Not Found")
+
+        monkeypatch.setattr(server.tokens.urllib_request, "urlopen", fake_urlopen)
+        error = server.verify_patch_assets("l20260806_abc")
+        assert error is not None
+        assert "404" in error
+
+
+class TestCheckerAssetVerification:
+    def make_config(
+        self, tmp_path: Path, asset: Path, verify: bool = True
+    ) -> server.ServerConfig:
+        return server.ServerConfig(
+            asset=str(asset),
+            host="127.0.0.1",
+            port=8080,
+            stability=0,
+            schedule=schedule(),
+            steam=steam_config(),
+            steamcmd=steamcmd(),
+            repository="a/b",
+            event_type="voidfissure_update",
+            token="tok",
+            state=tmp_path / "state.json",
+            dispatch=True,
+            verify=verify,
+        )
+
+    def test_unready_token_keeps_last_good(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        asset = tmp_path / "resources.assets"
+        asset.write_bytes(
+            b"downloadcommon.limbuscompanycdn.org/l20260806_new/Assets"
+        )
+        config = self.make_config(tmp_path, asset)
+        state = server.StateStore(config.state)
+        state.set_seen("l20260805_old")
+        state.set_good("l20260805_old", "f20260805_old")
+        dispatched: list[str] = []
+        monkeypatch.setattr(
+            server.github,
+            "dispatch_update",
+            lambda cfg, token: dispatched.append(token),
+        )
+        monkeypatch.setattr(
+            server.checker, "verify_patch_assets", lambda token: "jp: HTTP 404"
+        )
+        holder = server.StatusHolder()
+        checker = server.Checker(config, holder, state, asset, tmp_path)
+        assert checker.run() == "pending"
+        assert dispatched == []
+        assert state.dispatched_token == ""
+        assert state.last_good_token == "l20260805_old"
+        assert checker.pending_verification == "l20260806_new"
+        latest = holder.get()["latest_token"]
+        assert latest["token"] == "l20260805_old"
+        assert latest["f_token"] == "f20260805_old"
+
+    def test_ready_token_publishes_and_dispatches(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        asset = tmp_path / "resources.assets"
+        asset.write_bytes(
+            b"downloadcommon.limbuscompanycdn.org/l20260806_new/Assets"
+        )
+        config = self.make_config(tmp_path, asset)
+        state = server.StateStore(config.state)
+        state.set_seen("l20260805_old")
+        state.set_good("l20260805_old", "f20260805_old")
+        dispatched: list[str] = []
+        monkeypatch.setattr(
+            server.github,
+            "dispatch_update",
+            lambda cfg, token: dispatched.append(token),
+        )
+        monkeypatch.setattr(
+            server.checker, "verify_patch_assets", lambda token: None
+        )
+        monkeypatch.setattr(
+            server.checker, "verify_token", lambda token: "deadbeef"
+        )
+        holder = server.StatusHolder()
+        checker = server.Checker(config, holder, state, asset, tmp_path)
+        assert checker.run() == "published"
+        assert dispatched == ["l20260806_new"]
+        assert state.dispatched_token == "l20260806_new"
+        assert state.last_good_token == "l20260806_new"
+        assert checker.pending_verification is None
+        latest = holder.get()["latest_token"]
+        assert latest["token"] == "l20260806_new"
+        assert latest["hash"] == "deadbeef"
+
+    def test_verify_disabled_skips_asset_check(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        asset = tmp_path / "resources.assets"
+        asset.write_bytes(
+            b"downloadcommon.limbuscompanycdn.org/l20260806_new/Assets"
+        )
+        config = self.make_config(tmp_path, asset, verify=False)
+        state = server.StateStore(config.state)
+        state.set_seen("l20260805_old")
+        monkeypatch.setattr(
+            server.github,
+            "dispatch_update",
+            lambda cfg, token: None,
+        )
+
+        def fail_verify(token: str) -> str | None:
+            raise AssertionError("verify 关闭时不应联网校验")
+
+        monkeypatch.setattr(server.checker, "verify_patch_assets", fail_verify)
+        holder = server.StatusHolder()
         server.Checker(config, holder, state, asset, tmp_path).run()
         assert holder.get()["latest_token"]["token"] == "l20260806_new"
 

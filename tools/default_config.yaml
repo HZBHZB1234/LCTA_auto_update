@@ -21,6 +21,8 @@ server:
 polling:
   # 扫描到新 token 后等待 mtime 保持稳定的秒数,避免 steamcmd 半写入时误触发
   stability: 30
+  # token 的本地化 zip 尚未上传时的重试间隔(秒);窗口外也会按此周期重试
+  retry_interval: 300
 
 # ---------- 更新窗口 ----------
 # 游戏主要在每周四北京时间 11:00 更新,此处从 10:00 开始到 13:00 结束,
@@ -77,5 +79,7 @@ state: "~/.lcta_status_server.json"
 # 发现新 token 时是否自动调用 repository_dispatch
 dispatch: true
 
-# 提取到新 token 时是否在线校验,并在 /api/status 响应中加入 hash 字段
-verify: false
+# 发布/派发前是否校验 token 的本地化资产(localize_jp/kr/en.zip)已上传 CDN;
+# 未就绪时继续对外提供上一次已验证的 token,并按 polling.retry_interval 重试。
+# 只校验 LocalizePatchInfo.hash 不够: 该文件可能先于 zip 出现。
+verify: true

@@ -68,7 +68,7 @@ def main() -> int:
     manual_event = threading.Event()
     monitor = threading.Thread(
         target=monitor_loop,
-        args=(checker, schedule, manual_event),
+        args=(checker, schedule, manual_event, config.retry_interval),
         daemon=True,
     )
     monitor.start()
